@@ -23,9 +23,6 @@
       return URL.createObjectURL(new Blob([dataUriToBytes(uri)], { type }));
     }
 
-    let globalLibreDwgLib = null;
-    let globalLibreDwgInstance = null;
-    let libreDwgPromise = null;
     let pdfJsPromise = null;
 
     function setEngineBadge(text, tone) {
@@ -47,31 +44,91 @@
       return new Uint8Array(await new Response(stream).arrayBuffer());
     }
 
-    // Restituisce (e memorizza) l'istanza LibreDWG; le chiamate concorrenti condividono lo stesso caricamento.
-    function loadLibreDwgWasmInstance() {
-      if (globalLibreDwgInstance) return Promise.resolve(globalLibreDwgInstance);
-      if (!libreDwgPromise) {
-        setEngineBadge("Caricamento motore DWG…", "busy");
-        libreDwgPromise = Promise.all([import(dataUriToBlobUrl(LIBREDWG_URL, "text/javascript")), libreDwgWasmBinary()])
-          .then(([lib, wasmBinary]) => {
-            if (!lib || !lib.LibreDwg || !lib.createModule) throw new Error("Libreria @mlightcad/libredwg-web non valida.");
-            globalLibreDwgLib = lib;
-            // locateFile: senza, il caricatore costruisce l'indirizzo del .wasm da quello del modulo (un Blob: non
-            // valido). Il file non viene letto: i byte sono già in wasmBinary.
-            return lib.createModule({ wasmBinary, locateFile: name => name }).then(m => lib.LibreDwg.createByWasmInstance(m));
-          })
-          .then(instance => {
-            globalLibreDwgInstance = instance;
-            setEngineBadge("Motore DWG pronto", "ok");
-            return instance;
-          })
-          .catch(err => {
-            libreDwgPromise = null; // consente un nuovo tentativo al prossimo import
-            setEngineBadge("Motore DWG non disponibile", "error");
-            throw new Error(`Impossibile caricare il motore DWG:${err.message}`);
-          });
+    // Codice del worker. È un worker classico: aperta da file:// (CartesioCAD, pagina salvata sul PC) la pagina non può
+    // avviare worker di tipo modulo da un Blob, né un worker può importare un Blob creato dalla pagina. Il modulo di
+    // LibreDWG-web arriva quindi nel messaggio e il worker lo importa da un Blob suo. Restituisce solo ciò che serve
+    // alla pagina: le entità e i blocchi.
+    const DWG_WORKER_CODE = `
+self.onmessage = async (ev) => {
+  try {
+    const url = URL.createObjectURL(new Blob([ev.data.module], { type: "text/javascript" }));
+    const { createModule, LibreDwg, Dwg_File_Type } = await import(url);
+    const wasm = await createModule({ wasmBinary: ev.data.wasm, locateFile: name => name });
+    const lib = LibreDwg.createByWasmInstance(wasm);
+    const ptr = lib.dwg_read_data(ev.data.dwg, Dwg_File_Type.DWG);
+    if (!ptr) throw new Error("il file non è stato decodificato");
+    const db = lib.convert(ptr) || {};
+    const blocks = (db.tables && db.tables.BLOCK_RECORD && db.tables.BLOCK_RECORD.entries) || [];
+    self.postMessage({ db: { entities: db.entities || [], tables: { BLOCK_RECORD: { entries: blocks } } } });
+  } catch (err) {
+    self.postMessage({ error: String((err && err.message) || err) });
+  }
+};
+`;
+    const DWG_TIMEOUT_MS = 180000;   // oltre, la lettura si interrompe
+    const DWG_DIALOG_DELAY_MS = 400; // sotto, la finestra di avanzamento non compare
+
+    // Finestra di avanzamento con Annulla (blocca il resto della pagina); restituisce la funzione che la chiude.
+    function showDwgProgress(fileName, onCancel) {
+      const dialog = document.createElement("dialog");
+      dialog.id = "dwgProgressDialog";
+      dialog.setAttribute("aria-labelledby", "dwgProgressText");
+      dialog.className = "bg-slate-900 text-slate-100 border border-slate-600 rounded-lg shadow-2xl p-5 text-sm max-w-md";
+      const text = document.createElement("p");
+      text.id = "dwgProgressText";
+      text.className = "mb-4";
+      const started = Date.now();
+      const update = () => { text.textContent = `Lettura di "${fileName}"… ${Math.round((Date.now() - started) / 1000)} s`; };
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Annulla";
+      button.className = "px-3 py-1.5 rounded border border-slate-500 font-semibold hover:bg-slate-800";
+      button.onclick = onCancel;
+      // Esc annulla la lettura e non arriva alle scorciatoie della pagina.
+      dialog.addEventListener("keydown", ev => ev.stopPropagation());
+      dialog.addEventListener("cancel", ev => { ev.preventDefault(); onCancel(); });
+      dialog.append(text, button);
+      update();
+      const timer = setInterval(update, 1000);
+      const opener = setTimeout(() => { document.body.appendChild(dialog); dialog.showModal(); button.focus(); }, DWG_DIALOG_DELAY_MS);
+      return () => { clearTimeout(opener); clearInterval(timer); if (dialog.open) dialog.close(); dialog.remove(); };
+    }
+
+    // Legge un DWG (ArrayBuffer) con LibreDWG in un worker usato una volta sola: un file rovinato o costruito apposta
+    // non blocca la pagina e non lascia niente in memoria per i file dopo. Restituisce { entities, tables.BLOCK_RECORD }.
+    // L'errore di una lettura annullata dall'utente ha cancelled = true.
+    async function readDwgInWorker(buf, fileName) {
+      setEngineBadge("Lettura DWG…", "busy");
+      let worker = null, url = null, timer = null, closeProgress = () => {};
+      try {
+        return await new Promise((resolve, reject) => {
+          const cancel = () => reject(Object.assign(new Error("lettura annullata"), { cancelled: true }));
+          closeProgress = showDwgProgress(fileName, cancel);
+          timer = setTimeout(() => reject(new Error(`lettura interrotta dopo ${DWG_TIMEOUT_MS / 1000} secondi`)), DWG_TIMEOUT_MS);
+          libreDwgWasmBinary().then(wasm => {
+            if (!closeProgress) return;   // annullata mentre si preparava il motore
+            url = URL.createObjectURL(new Blob([DWG_WORKER_CODE], { type: "text/javascript" }));
+            worker = new Worker(url);
+            worker.onerror = ev => { ev.preventDefault(); reject(new Error(`motore DWG non disponibile${ev.message ? ": " + ev.message : ""}`)); };
+            worker.onmessageerror = () => reject(new Error("risultato della lettura non valido"));
+            worker.onmessage = ev => {
+              const m = ev.data || {};
+              if (m.db) resolve(m.db);
+              else reject(new Error(m.error || "lettura non riuscita"));
+            };
+            worker.postMessage({ dwg: buf, wasm, module: dataUriToBytes(LIBREDWG_URL) }, [wasm.buffer]);
+          }).catch(reject);
+        }).then(db => { setEngineBadge("Motore DWG pronto", "ok"); return db; });
+      } catch (err) {
+        setEngineBadge(err && err.cancelled ? "Lettura DWG annullata" : "Lettura DWG non riuscita", err && err.cancelled ? "idle" : "error");
+        throw err;
+      } finally {
+        clearTimeout(timer);
+        closeProgress();
+        closeProgress = null;
+        if (worker) worker.terminate();
+        if (url) URL.revokeObjectURL(url);
       }
-      return libreDwgPromise;
     }
 
     // pdf.js è un modulo ES: si importa da un Blob, e il worker (modulo anche lui) parte da un altro Blob.

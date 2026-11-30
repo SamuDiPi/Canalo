@@ -2,6 +2,10 @@
 <html lang="it">
 <head>
   <meta charset="UTF-8">
+  <!-- La pagina non usa la rete: connect-src 'none' vale anche per i worker che leggono DWG e PDF (nati da Blob).
+       'unsafe-eval' serve a LibreDWG-web (collegamento fra JavaScript e WebAssembly), 'unsafe-inline' agli script e
+       ai comandi scritti nella pagina; 'self' al manifest, alle icone e al service worker della versione sul web. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src 'self' blob:; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src data:; manifest-src 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover">
   <meta name="theme-color" content="#060911">
   <meta name="mobile-web-app-capable" content="yes">

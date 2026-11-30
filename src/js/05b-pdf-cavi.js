@@ -463,13 +463,7 @@
             catch (e) { text = new TextDecoder("windows-1252").decode(buf); }
             pages = readDxfTextPages(text);
           } else {
-            if (!globalLibreDwgInstance) globalLibreDwgInstance = await loadLibreDwgWasmInstance();
-            const fileType = (globalLibreDwgLib && globalLibreDwgLib.Dwg_File_Type) ? globalLibreDwgLib.Dwg_File_Type.DWG : 0;
-            let ptr;
-            try { ptr = globalLibreDwgInstance.dwg_read_data(buf, fileType); }
-            catch (eRead) { ptr = globalLibreDwgInstance.dwg_read_data(new Uint8Array(buf), fileType); }
-            if (!ptr) throw new Error("il DWG non è stato decodificato");
-            pages = readDwgTextPages(globalLibreDwgInstance.convert(ptr));
+            pages = readDwgTextPages(await readDwgInWorker(buf, file.name));
           }
           pages.forEach((items, i) => { for (const l of extractCableLinesFromTexts(items, i + 1)) lines.push(l); });
           if (pages.truncated)
@@ -488,6 +482,13 @@
         if (banner) banner.textContent = `${list ? "Lista" : "Schema"} letto: ${lines.length} linee con cavo`;
         openPdfCaviModal();
       } catch (err) {
+        if (err && err.cancelled) {
+          if (banner) {
+            banner.textContent = `Lettura annullata: "${file.name}"`;
+            banner.className = "mono text-xs px-2.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold";
+          }
+          return;
+        }
         console.error("Errore lettura schema:", err);
         if (banner) {
           banner.textContent = `Errore lettura "${file.name}": ${err.message || err}`;
