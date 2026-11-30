@@ -25,7 +25,7 @@ Moduli JavaScript:
 | File | Area |
 |---|---|
 | `00-utils.js` | Versione, notifiche, download, storage sicuro |
-| `00-dwg-engine.js` | Lettura dei DWG con LibreDWG (WASM) in un worker, con tempo massimo e Annulla; caricamento su richiesta di pdf.js |
+| `00-dwg-engine.js` | Lettura dei DWG (LibreDWG, WASM) e dei PDF (pdf.js) in un worker, con tempo massimo e Annulla |
 | `01-data.js` | Catalogo cavi, serie, supporti, stato iniziale |
 | `02-core.js` | Sincronizzazione UI ↔ stato, posa a gravità, ricalcolo verifiche |
 | `02b-conduit.js` | Tubazioni: tipi di tubo, fascio di cavi, ripartizione sui tubi, regola dell'1,3, proposta di diametro e numero, distinta |

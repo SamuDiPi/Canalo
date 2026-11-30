@@ -447,14 +447,8 @@
         if (list) {
           lines.push(...await readCableListLines(buf, file.name));
         } else if (/\.pdf$/i.test(file.name) || head.startsWith("%PDF")) {
-          const pdfjsLib = await loadPdfJs();
-          const pdf = await openPdfDocument(pdfjsLib, buf);
-          for (let p = 1; p <= pdf.numPages; p++) {
-            const page = await pdf.getPage(p);
-            const tc = await page.getTextContent();
-            const items = tc.items.map(it => ({ str: it.str, x: it.transform[4], y: it.transform[5], w: it.width || 0 }));
-            lines.push(...extractCableLinesFromTexts(items, p));
-          }
+          const pages = await readPdfTextInWorker(buf, file.name);
+          pages.forEach((items, i) => { for (const l of extractCableLinesFromTexts(items, i + 1)) lines.push(l); });
         } else {
           let pages;
           if (/\.dxf$/i.test(file.name) || (/SECTION/.test(head) && !/^AC10/.test(head))) {
